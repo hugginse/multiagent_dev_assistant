@@ -53,19 +53,32 @@ def planner_node(
     if events is not None:
         events.emit(EventType.NODE_ENTER, {"node": "planner", "iteration": state.get("iteration")})
 
-    # planner 仅 R+M：尝试记忆检索（越权写/执行会 rejected）
-    if tools is not None:
-        from app.agents.nodes.tool_dispatch import dispatch_tool
+    client = getattr(llm, "client", None)
+    if client is not None and tools is not None:
+        # 真实 LLM：标准 tool-calling 循环（schema 按 R+M 过滤）
+        from app.agents.nodes.tool_loop import run_tool_loop
 
-        dispatch_tool(
-            tools,
-            events,
+        result = run_tool_loop(
+            client=client,
             node="planner",
-            name="memory_search",
-            args={"query": task.title},
+            task=task,
+            state=state,
+            tools=tools,
+            events=events,
         )
+        text = result.text
+    elif llm is not None:
+        # mock/stub 路径：保留旧的显式 memory_search（事件可断言）
+        if tools is not None:
+            from app.agents.nodes.tool_dispatch import dispatch_tool
 
-    if llm is not None:
+            dispatch_tool(
+                tools,
+                events,
+                node="planner",
+                name="memory_search",
+                args={"query": task.title},
+            )
         text = llm("", task, state)
     else:
         text = (
@@ -79,6 +92,16 @@ def planner_node(
         if events is not None:
             for line in text.splitlines(keepends=True):
                 events.emit(EventType.LLM_DELTA, {"node": "planner", "text": line})
+        if tools is not None:
+            from app.agents.nodes.tool_dispatch import dispatch_tool
+
+            dispatch_tool(
+                tools,
+                events,
+                node="planner",
+                name="memory_search",
+                args={"query": task.title},
+            )
 
     plan = parse_plan_text(text)
     if plan:

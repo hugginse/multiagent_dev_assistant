@@ -32,13 +32,38 @@ def coder_node(
         )
 
     scratch = state.get("scratch") or ""
-    if llm is not None:
+    client = getattr(llm, "client", None)
+
+    if client is not None and tools is not None:
+        # 真实 LLM：tool-calling 循环（R+W schema，可 write_file/edit_file 落盘）
+        from app.agents.nodes.tool_loop import run_tool_loop
+
+        result = run_tool_loop(
+            client=client,
+            node="coder",
+            task=task,
+            state=state,
+            tools=tools,
+            events=events,
+        )
+        if result.text:
+            scratch = result.text
+    elif llm is not None:
         text = llm("", task, state)
         if text:
             scratch = text
         if events is not None and not getattr(llm, "streamed", False):
             for line in text.splitlines(keepends=True):
                 events.emit(EventType.LLM_DELTA, {"node": "coder", "text": line})
+        # mock 路径：保留旧的显式 read_file（事件可断言）
+        if tools is not None:
+            dispatch_tool(
+                tools,
+                events,
+                node="coder",
+                name="read_file",
+                args={"path": "orderlib/pricing.py", "max_chars": 500},
+            )
     else:
         if not scratch:
             scratch = (
@@ -47,18 +72,14 @@ def coder_node(
             )
         if events is not None:
             events.emit(EventType.LLM_DELTA, {"node": "coder", "text": scratch[:200] + "\n"})
-
-    # coder 可读（R）：读取关键文件摘要进 exploration
-    if tools is not None:
-        dispatch_tool(
-            tools,
-            events,
-            node="coder",
-            name="read_file",
-            args={"path": "orderlib/pricing.py", "max_chars": 500},
-        )
-        # coder 不得执行（X）——若被误传 run_tests，事件记 rejected
-        # （不主动调用；负向由测试覆盖）
+        if tools is not None:
+            dispatch_tool(
+                tools,
+                events,
+                node="coder",
+                name="read_file",
+                args={"path": "orderlib/pricing.py", "max_chars": 500},
+            )
 
     state["scratch"] = scratch
     if events is not None:

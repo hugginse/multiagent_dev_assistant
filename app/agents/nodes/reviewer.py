@@ -14,6 +14,7 @@ def reviewer_node(
     *,
     llm: Any | None = None,
     events: Any | None = None,
+    tools: Any | None = None,
     **_: Any,
 ) -> AgentState:
     task: TaskDefinition = state["task"]
@@ -35,8 +36,22 @@ def reviewer_node(
         reason = f"测试未通过: passed={last.get('passed')} failed={last.get('failed')}"
         root_cause_plan = consecutive_rejects + 1 >= 2
     elif llm is not None:
-        # LLM 审查：仅输出 APPROVE 或 REJECT: 理由
-        text = llm("", task, state)
+        client = getattr(llm, "client", None)
+        if client is not None and tools is not None:
+            # 真实 LLM：可先读文件/查记忆再给结论（R+M schema）
+            from app.agents.nodes.tool_loop import run_tool_loop
+
+            result = run_tool_loop(
+                client=client,
+                node="reviewer",
+                task=task,
+                state=state,
+                tools=tools,
+                events=events,
+            )
+            text = result.text
+        else:
+            text = llm("", task, state)
         upper = text.strip().upper()
         if upper.startswith("REJECT") or " REJECT" in upper[:80]:
             verdict = "reject"
