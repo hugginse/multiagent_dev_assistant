@@ -81,12 +81,13 @@ uv run devassist memory preview "错误处理约定"
 | 层 | 实现 |
 |---|---|
 | 编排 | LangGraph StateGraph，五节点 + 条件边，`MAX_ITERATIONS=8` 有界循环 |
+| 工具循环 | 节点内标准 tool-calling（`tool_loop.py`）：LLM 按 tier 选工具 → registry 硬校验 → 结果回灌，≤8 轮 |
 | 短期记忆 | `AgentState` 黑板（plan/exploration/diff/test_history/review） |
-| 长期记忆 | SQLite `memories` + Chroma `long_term_memory`（cosine、`repo_id` 过滤） |
+| 长期记忆 | SQLite `memories` + Chroma `long_term_memory`（cosine、`repo_id` 过滤）；注入进 prompt，可开关 A/B |
 | 工具 | tier **R/W/X/M** 授权硬校验；路径 jail；无任意 shell |
 | 沙箱 | 每 run 独立 workspace 副本；隐藏测试评分阶段才注入 |
 | 评测 | pass@k、tool_calls 分 tier、max_hit、wall_s；JSON/MD/rich |
-| LLM | 双通道：Ollama 默认 / OpenAI 兼容 / Anthropic；`think:false` 防思维链耗尽 |
+| LLM | 三通道：Ollama 默认 / OpenAI 兼容 / Anthropic；`think:false` 防思维链耗尽 |
 
 ## 任务套件
 

@@ -38,10 +38,12 @@
 - 工具**路径 jail** 必须单测覆盖（`..`、绝对路径、符号链接逃逸）；写/执行只落在 workspace 内
 - **隐藏测试 Agent 全程不可见**（评分阶段才注入）；测试**真实执行**，禁止 mock 评分结果
 - 节点工具授权**硬校验**（registry 层拒绝越权，非提示词约定）；无任意 shell，执行白名单只有 `run_tests` / `run_lint`
+- **LLM 通过标准 tool-calling 循环选工具**（`nodes/tool_loop.py`，schema 按 `NODE_TIERS` 过滤，单节点 ≤ `MAX_TOOL_ROUNDS=8`）；越权错误回灌不崩图；mock LLM 走旧 dispatch 路径
 - 双通道缺 key **显式失败**，禁止静默降级；本地默认 `qwen3.5:9b` 不得降级
 - 事件顺序固定（`run_started → node/tool/llm_delta/test_result×N → run_finished|error`），`seq` 单调，**先落库再展示**；`llm_delta` CLI 真流式，禁止整段切片伪装
 - **核心与展示解耦**：runner 不依赖 CLI/Web；M1–M4 不引入 HTTP 路由；未来加静态页只加展示层
-- 循环必须有界（`MAX_ITERATIONS=8`），触顶产出当前 diff 与报告（失败也是数据）
+- 循环必须有界（图级 `MAX_ITERATIONS=8` + 节点级 `MAX_TOOL_ROUNDS=8`），触顶产出当前 diff 与报告（失败也是数据）
+- 长期记忆注入必须**真正进入 LLM prompt**（`build_messages` 拼 `memory_context`），仅发 `memory_injected` 事件不算注入
 - 记忆必须可开关（`--memory on/off`），A/B 报告可复现
 - SWE-bench 接入必须注明「本地沙箱执行口径 ≠ 官方 Docker 分数」，不冒充官方成绩
 - 不做范围外功能：M1–M4 的 Web/SSE/静态页、多语言、IDE 插件、自动开 PR、多用户权限、WebSocket、K8s、Docker 沙箱、rerank/BM25、computer use

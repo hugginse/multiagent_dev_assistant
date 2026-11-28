@@ -123,26 +123,29 @@ multiagent_dev_assistant/
 │   ├── agents/
 │   │   ├── graph.py             # LangGraph 装配、条件边、循环上限
 │   │   ├── state.py             # AgentState（短期记忆 schema）
-│   │   ├── nodes/               # planner / explorer / coder / tester / reviewer
-│   │   └── prompts/             # 各节点系统提示（含记忆注入模板）
+│   │   └── nodes/               # planner / explorer / coder / tester / reviewer
+│   │       ├── tool_loop.py     # 标准 tool-calling 循环（LLM 选工具 → 授权 → 回灌）
+│   │       ├── llm_bridge.py    # 流式 LLMFn、build_messages、节点系统提示词
+│   │       └── tool_dispatch.py # 单次工具分发（事件 + 授权拒绝回灌）
 │   ├── memory/
 │   │   ├── long_term.py         # 存/取/检索（SQLite + Chroma）
-│   │   ├── onboarding.py        # 仓库约定抽取（LLM）
+│   │   ├── onboarding.py        # 仓库约定抽取（LLM，按标题去重）
 │   │   └── episodes.py          # run 完成后历史沉淀
 │   ├── tools/
 │   │   ├── registry.py          # 注册表、schema、tier、超时、输出上限
 │   │   ├── fs_tools.py          # read_file / grep / list_dir
 │   │   ├── write_tools.py       # write_file / edit_file（workspace 约束）
 │   │   ├── exec_tools.py        # run_tests / run_lint（沙箱执行）
-│   │   └── memory_tools.py      # memory_search / memory_save
+│   │   └── memory_tools.py      # memory_search / memory_save（repo 绑定时接 Chroma）
 │   ├── llm/
-│   │   ├── client.py            # 三通道统一接口（含流式、usage 计数）
+│   │   ├── client.py            # 三通道统一接口（流式、tool_calls、usage 累计）
 │   │   └── embed.py             # 双通道 embedding
 │   ├── harness/
 │   │   ├── schema.py            # TaskDefinition / RunMetrics / Report
 │   │   ├── loader.py            # 套件 YAML 加载与校验
 │   │   ├── runner.py            # 单任务执行 + 评分 + 落库（产出事件流）
 │   │   ├── report.py            # JSON / MD / 终端表，pass@k、对比
+│   │   ├── pytest_counts.py     # pytest 输出计数（-q/-qq 兼容，共享）
 │   │   └── adapters/
 │   │       ├── base.py          # BenchmarkAdapter 接口
 │   │       ├── local.py         # 自建套件（M1）
@@ -171,13 +174,20 @@ multiagent_dev_assistant/
 
 | 节点 | 职责 | 工具 tier | 输入 | 写入 state |
 |---|---|---|---|---|
-| `planner` | 任务理解 → 分步计划 | R | task、记忆注入 | `plan` |
+| `planner` | 任务理解 → 分步计划 | R + M | task、记忆注入 | `plan` |
 | `explorer` | 按计划定位代码，产出文件摘要 | R | `plan` | `exploration`（file → summary） |
 | `coder` | 按计划+探索结果生成/修改代码 | **R + W** | plan、exploration、review 反馈、test_history | `diff`、`scratch` |
 | `tester` | 真实执行 pytest / ruff | **R + X** | 当前 workspace | `test_history` 追加一条 |
-| `reviewer` | 对照任务验收 + 仓库约定审查 | R | 全部 state、约定注入 | `review`（approve / reject + 理由） |
+| `reviewer` | 对照任务验收 + 仓库约定审查 | R + M | 全部 state、约定注入 | `review`（approve / reject + 理由） |
 
 授权是**硬约束**（registry 层校验），不是提示词约定：explorer 拿不到写工具，coder 拿不到执行工具之外的任意 shell。
+
+**Tool-calling 循环**（`nodes/tool_loop.py`）：真实 LLM 节点内执行标准循环——
+按 `NODE_TIERS[node]` 过滤工具 schema 交给 LLM → LLM 返回 `tool_calls` →
+registry 授权 dispatch → 结果回灌为 `role=tool` 消息 → 直到无 `tool_calls`
+或触顶 `MAX_TOOL_ROUNDS=8`（区别于图级 `MAX_ITERATIONS`）。
+越权调用被拒后以错误文本回灌（`rejected=true` 事件可见），不崩图。
+mock/stub LLM（无 `.client`）走旧的显式 dispatch 路径，单测不依赖网络。
 
 ### 4.2 图与循环
 
@@ -225,8 +235,15 @@ class AgentState(TypedDict):
 | `episode` | 历史任务：任务摘要 → 解法思路 → diff 摘要 → 结果 → 教训 | run 终态后自动沉淀（LLM 压缩） | 按任务相似度 top-k 注入 planner |
 
 - 注入格式：`## 仓库约定（长期记忆）\n...`、`## 相似历史任务\n...`，**可开关**（`--memory off`），供 A/B 评测
+- 注入时机：runner 检索后写入 `state["memory_context"]`，`llm_bridge.build_messages`
+  将其拼进每节点 user 消息（**必须进 prompt**，仅发事件不算注入）
 - 检索：embedding cosine top-k（默认 k=5，分数阈值 0.35，低于阈值不注入）
-- onboarding：`devassist memory onboarding --path <repo>` 扫描仓库树 + README + 关键文件 → LLM 产出约定初稿 → 落库；M1 可先对 sample_repo 手工写入约定，自动抽取放 M3
+- 图内 `memory_search` 工具（tier M）：`register_memory_tools(repo_id=...)` 绑定
+  仓库后直接走 Chroma 检索（与 CLI `memory search` 同一实现）；未绑定 repo 时
+  回退进程内存储（单测无网络依赖）
+- onboarding：`devassist memory onboarding --path <repo>` 扫描仓库树 + README +
+  关键文件 → LLM 产出约定初稿 → 落库；**按标题去重**（归一化后已存在则跳过，
+  结果报 `skipped_dup`），重复执行不翻倍入库
 
 ---
 
@@ -244,7 +261,11 @@ class AgentState(TypedDict):
 | **M 记忆** | `memory_search`、`memory_save` | planner / reviewer |
 
 - **无任意 shell**：执行类只有白名单命令，参数受限
-- LLM 通过标准 tool-calling 循环调用；registry 校验 tier，越权 → 工具错误回灌（不抛崩图）
+- LLM 通过标准 tool-calling 循环调用（`nodes/tool_loop.py`，见 §4.1）；
+  registry 校验 tier，越权 → 工具错误回灌（不抛崩图）
+- 事件摘要截 300 字符（控 DB 体积），回灌 LLM 的 `tool` 消息放宽至 8000 字符
+- 协议差异：OpenAI `tool_calls.arguments` 为 JSON 字符串，Ollama 要求对象——
+  `_ollama_tool_args` 仅在 Ollama payload 构建前做还原
 
 ### 5.2 沙箱（sandbox/workspace.py）
 
@@ -291,7 +312,7 @@ tags: [bugfix, api]
 | `pass@k` | 标准无偏估计；`k=1` 即 resolve rate |
 | `iterations` / `max_hit` | 实际循环轮数 / 是否触顶 |
 | `tool_calls` | 按 tier 分组计数 |
-| `tokens_in` / `tokens_out` | 来自 provider usage 累加（本地模型用估算口径，报告注明） |
+| `tokens_in` / `tokens_out` | `LLMClient` 生命周期内累计（complete + 流式终态 usage）；Ollama 无 usage 字段时按 ≈4 字符/token 估算，报告注明 |
 | `wall_s` | 端到端耗时 |
 | `status` | `success` / `timeout` / `error` |
 
@@ -395,6 +416,7 @@ FastAPI + SSE + 静态 hash 路由页：只读 `run_events` 与 REST 包装，�
 | `WORKSPACE_ROOT` | `./data/workspaces` | |
 | `MAX_ITERATIONS` | `8` | 图循环上限 |
 | `TOOL_TIMEOUT_S` | `120` | 单次执行超时 |
+| （代码常量）`MAX_TOOL_ROUNDS` | `8` | 单节点 tool-calling 循环上限（`nodes/tool_loop.py`） |
 | `MEMORY_TOP_K` / `MEMORY_MIN_SCORE` | `5` / `0.35` | 检索注入阈值 |
 
 ---
