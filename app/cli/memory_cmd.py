@@ -37,7 +37,8 @@ def onboarding(
 
     console.print(
         f"[green]done[/green] repo={result.repo_id} files={result.scanned_files} "
-        f"conventions={len(result.conventions)} memories={len(result.memory_ids)}"
+        f"conventions={len(result.conventions)} memories={len(result.memory_ids)} "
+        f"skipped_dup={result.skipped}"
     )
     table = Table(title="conventions")
     table.add_column("title")

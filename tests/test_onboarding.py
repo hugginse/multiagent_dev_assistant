@@ -122,3 +122,33 @@ class _FakeEmbed:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [self.embed_one(t) for t in texts]
+
+
+def test_run_onboarding_dedups_existing_titles(env: None, tmp_path: Path) -> None:
+    """重复 onboarding：同标题约定跳过，不翻倍入库。"""
+    repo = _fake_repo(tmp_path)
+    mem = LongTermMemory(chroma_dir=tmp_path / "chroma", embed=_FakeEmbed())  # type: ignore[arg-type]
+
+    r1 = run_onboarding(repo, llm=FakeLLM(), memory=mem)  # type: ignore[arg-type]
+    assert r1.status == "done"
+    n1 = mem.count(repo_id="demo_repo", kind="convention")
+    assert n1 >= 3
+    assert r1.skipped == 0
+
+    # 第二次：同一批标题 → 全部跳过
+    r2 = run_onboarding(repo, llm=FakeLLM(), memory=mem)  # type: ignore[arg-type]
+    assert r2.status == "done"
+    assert len(r2.memory_ids) == 0
+    assert r2.skipped == len(r2.conventions)
+    assert mem.count(repo_id="demo_repo", kind="convention") == n1
+
+    # 部分新标题：只写入新的
+    mixed = (
+        "CONVENTION: 金额用分\n已有标题应跳过。\n"
+        "CONVENTION: 全新约定\n这是一条从没见过的约定。\n"
+    )
+    r3 = run_onboarding(repo, llm=FakeLLM(mixed), memory=mem)  # type: ignore[arg-type]
+    assert r3.status == "done"
+    assert len(r3.memory_ids) == 1
+    assert r3.skipped == 1
+    assert mem.count(repo_id="demo_repo", kind="convention") == n1 + 1

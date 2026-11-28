@@ -48,6 +48,7 @@ class OnboardingResult:
     status: str  # done | failed
     conventions: list[dict[str, str]] = field(default_factory=list)  # {title, content}
     memory_ids: list[str] = field(default_factory=list)
+    skipped: int = 0  # 与已有约定标题重复而跳过
     error: str | None = None
     scanned_files: int = 0
 
@@ -130,6 +131,19 @@ def _parse_conventions(text: str) -> list[dict[str, str]]:
     return [c for c in out if c["title"] and c["content"]]
 
 
+def _norm_title(title: str) -> str:
+    """标题归一化：去空白折叠 + 小写（去重键）。"""
+    return " ".join(title.strip().lower().split())
+
+
+def _existing_title_keys(mem: LongTermMemory, repo_id: str) -> set[str]:
+    """该 repo 已有 convention 的标题键集合（去重用）。"""
+    keys: set[str] = set()
+    for row in mem.list(repo_id=repo_id, kind="convention", limit=1000):
+        keys.add(_norm_title(row.title))
+    return keys
+
+
 def run_onboarding(
     path: Path | str,
     *,
@@ -169,7 +183,13 @@ def run_onboarding(
 
         if memory_onboarding:
             mem.ensure_repo(repo_id, name=repo_id, path=str(Path(path).resolve()))
+            # 去重：同 repo 下标题（归一化后）已存在则跳过，避免重复 onboarding 翻倍
+            seen = _existing_title_keys(mem, repo_id)
             for c in conventions:
+                key = _norm_title(c["title"])
+                if key in seen:
+                    result.skipped += 1
+                    continue
                 mid = mem.add(
                     repo_id=repo_id,
                     kind="convention",
@@ -177,6 +197,7 @@ def run_onboarding(
                     content=c["content"],
                 )
                 result.memory_ids.append(mid)
+                seen.add(key)
             mem.set_onboarding_status(repo_id, "done")
         result.status = "done"
         return result

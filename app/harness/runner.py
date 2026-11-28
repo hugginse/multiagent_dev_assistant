@@ -286,7 +286,9 @@ def run_single_task(
         # 节点级工具授权硬校验（registry 层）
         from app.tools.build import build_registry
 
-        tool_registry = build_registry(ws, timeout_s=min(task.timeout_s, 120.0))
+        tool_registry = build_registry(
+            ws, timeout_s=min(task.timeout_s, 120.0), repo_id=task.repo
+        )
 
         cp = create_checkpointer()
         graph = build_graph(

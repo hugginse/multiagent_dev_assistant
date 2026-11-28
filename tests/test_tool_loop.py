@@ -295,3 +295,47 @@ def test_node_system_prompt_mentions_tools() -> None:
     assert "write_file" in coder
     reviewer = node_system_prompt("reviewer", _task())
     assert "APPROVE" in reviewer
+
+
+def test_memory_search_wired_to_chroma(env_chroma, tmp_path: Path) -> None:
+    """repo_id 给定时 memory_search 走 Chroma（非进程内空壳）。"""
+    from app.memory.long_term import LongTermMemory
+    from app.tools.build import build_registry
+
+    class _Emb:
+        def embed_one(self, text: str) -> list[float]:
+            v = [0.0] * 8
+            for tok in text.lower().split():
+                v[hash(tok) % 8] += 1.0
+            n = sum(x * x for x in v) ** 0.5 or 1.0
+            return [x / n for x in v]
+
+    mem = LongTermMemory(chroma_dir=tmp_path / "chroma2", embed=_Emb())  # type: ignore[arg-type]
+    mem.ensure_repo("sample_repo", name="sample_repo", path="x")
+    # ASCII token：假 embed 按空白分词，需与 query 共享 token 才有相似度
+    mem.add(
+        repo_id="sample_repo",
+        kind="convention",
+        title="discount code case",
+        content="discount codes must be uppercased before lookup",
+    )
+
+    reg = build_registry(tmp_path, timeout_s=10, repo_id="sample_repo", memory=mem)
+    # 通过 registry 授权调用（planner 有 M）
+    hits = reg.call("memory_search", {"query": "discount", "k": 3}, node="planner")
+    assert isinstance(hits, list)
+    assert hits, "Chroma 检索应命中已写入的约定"
+    assert hits[0]["title"] == "discount code case"
+    assert hits[0]["score"] > 0
+
+
+@pytest.fixture()
+def env_chroma(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.db.session import init_db, reset_engine_for_tests
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'mlt.db'}")
+    monkeypatch.setenv("CHROMA_DIR", str(tmp_path / "chroma"))
+    reset_engine_for_tests()
+    init_db()
+    yield
+    reset_engine_for_tests()
