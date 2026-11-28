@@ -36,9 +36,9 @@ def execute_run(
         return 2
 
     try:
-        settings.resolve_llm_model()
+        settings.resolve_llm_model(prov)
         if prov in {"openai", "anthropic"}:
-            settings.require_api_key()
+            settings.require_api_key(prov)
     except ValueError as e:
         console.print(f"[red]配置错误:[/red] {e}")
         return 2

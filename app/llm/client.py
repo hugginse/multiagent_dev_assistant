@@ -138,6 +138,13 @@ class LLMClient:
         self._base_url = base_url
         self._headers = headers
         self._client = httpx.Client(timeout=httpx.Timeout(120.0, connect=15.0))
+        # 客户端生命周期内累计 usage（harness 指标 tokens_in/out 读取）
+        self.usage_in = 0
+        self.usage_out = 0
+
+    def _note_usage(self, usage: LLMUsage) -> None:
+        self.usage_in += int(usage.tokens_in or 0)
+        self.usage_out += int(usage.tokens_out or 0)
 
     # ------------------------------------------------------------------ #
     # 生命周期
@@ -165,10 +172,13 @@ class LLMClient:
         """非流式补全，返回完整文本 + tool_calls + usage。"""
         norm = [_to_dict(m) for m in messages]
         if self.provider == "ollama":
-            return self._ollama_complete(norm, tools, temperature, max_tokens)
-        if self.provider == "openai":
-            return self._openai_complete(norm, tools, temperature, max_tokens)
-        return self._anthropic_complete(norm, tools, temperature, max_tokens)
+            result = self._ollama_complete(norm, tools, temperature, max_tokens)
+        elif self.provider == "openai":
+            result = self._openai_complete(norm, tools, temperature, max_tokens)
+        else:
+            result = self._anthropic_complete(norm, tools, temperature, max_tokens)
+        self._note_usage(result.usage)
+        return result
 
     def stream(
         self,
@@ -334,6 +344,7 @@ class LLMClient:
                 tokens_in=_estimate_tokens(str(messages)),
                 tokens_out=_estimate_tokens(content),
             )
+        self._note_usage(usage)
         yield LLMResult(
             content=content,
             tool_calls=tool_calls,
@@ -464,6 +475,7 @@ class LLMClient:
             raise LLMError(f"openai 流式请求失败: {e}") from e
 
         content = "".join(parts)
+        self._note_usage(usage)
         yield LLMResult(
             content=content,
             tool_calls=tool_calls,
@@ -709,6 +721,7 @@ class LLMClient:
                 tokens_in=_estimate_tokens(str(messages)),
                 tokens_out=_estimate_tokens(content),
             )
+        self._note_usage(usage)
         yield LLMResult(
             content=content,
             tool_calls=tool_calls,

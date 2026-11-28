@@ -109,3 +109,12 @@ def test_anthropic_provider_requires_model_and_key() -> None:
                 anthropic_model="",
             )
         )
+
+
+def test_client_accumulates_usage() -> None:
+    """客户端生命周期内累计 usage（harness tokens 指标读取）。"""
+    with create_llm_client(_settings()) as c:
+        assert c.usage_in == 0 and c.usage_out == 0
+        c._note_usage(LLMUsage(tokens_in=10, tokens_out=5))
+        c._note_usage(LLMUsage(tokens_in=3, tokens_out=2))
+        assert (c.usage_in, c.usage_out) == (13, 7)

@@ -71,6 +71,28 @@ def test_resolve_model_by_provider() -> None:
     assert s.resolve_llm_model() == "gpt-4o"
 
 
+def test_resolve_model_provider_override() -> None:
+    """CLI --provider 运行时覆盖 .env 的 LLM_PROVIDER（报告 model 标签正确）。"""
+    s = Settings(
+        _env_file=None,
+        llm_provider="ollama",  # .env 默认
+        openai_api_key="sk-test",
+        openai_model="mimo-v2.6-flash",
+    )
+    # 不传：按 .env → ollama 本地模型
+    assert s.resolve_llm_model() == "qwen3.5:9b"
+    # 传 openai：解析 OPENAI_MODEL 而非 LOCAL_MODEL
+    assert s.resolve_llm_model("openai") == "mimo-v2.6-flash"
+
+
+def test_require_api_key_provider_override() -> None:
+    """默认 ollama 但运行时走 openai：缺 key 必须显式失败。"""
+    s = Settings(_env_file=None, llm_provider="ollama", openai_api_key="")
+    s.require_api_key()  # ollama 不需要 key
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        s.require_api_key("openai")
+
+
 def test_load_settings_without_env_file() -> None:
     s = load_settings(env_file=None)
     assert s.llm_provider == "ollama"

@@ -82,11 +82,15 @@ class Settings(BaseSettings):
             raise ValueError("LOCAL_MODEL 不得为空（禁止静默降级到其他模型）")
         return v.strip()
 
-    def resolve_llm_model(self) -> str:
-        """按当前 provider 解析将要使用的模型名。"""
-        if self.llm_provider == "ollama":
+    def resolve_llm_model(self, provider: str | None = None) -> str:
+        """按 provider 解析将要使用的模型名。
+
+        ``provider`` 覆盖 ``.env`` 的 ``LLM_PROVIDER``（CLI ``--provider`` 运行时优先）。
+        """
+        prov = provider or self.llm_provider
+        if prov == "ollama":
             return self.local_model
-        if self.llm_provider == "openai":
+        if prov == "openai":
             if not self.openai_model.strip():
                 raise ValueError("OPENAI_MODEL 未配置：使用 openai 通道时必须显式指定模型")
             return self.openai_model.strip()
@@ -94,13 +98,14 @@ class Settings(BaseSettings):
             raise ValueError("ANTHROPIC_MODEL 未配置：使用 anthropic 通道时必须显式指定模型")
         return self.anthropic_model.strip()
 
-    def require_api_key(self) -> None:
-        """缺 key 显式失败（openai / anthropic）。"""
-        if self.llm_provider == "openai" and not self.openai_api_key.strip():
+    def require_api_key(self, provider: str | None = None) -> None:
+        """缺 key 显式失败（openai / anthropic）；``provider`` 可覆盖默认通道。"""
+        prov = provider or self.llm_provider
+        if prov == "openai" and not self.openai_api_key.strip():
             raise ValueError(
                 "OPENAI_API_KEY 未配置：openai 通道缺 key 必须显式失败，禁止静默降级"
             )
-        if self.llm_provider == "anthropic" and not self.anthropic_api_key.strip():
+        if prov == "anthropic" and not self.anthropic_api_key.strip():
             raise ValueError(
                 "ANTHROPIC_API_KEY 未配置：anthropic 通道缺 key 必须显式失败，禁止静默降级"
             )

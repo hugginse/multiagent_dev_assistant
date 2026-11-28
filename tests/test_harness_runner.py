@@ -41,6 +41,18 @@ def test_parse_pytest_counts() -> None:
     assert _parse_pytest_counts("") == (0, 0)
 
 
+def test_parse_pytest_counts_qq_no_summary() -> None:
+    """-qq（addopts=-q 叠加 -q）无汇总行，只有点号 + [100%]：必须剥后缀再数。"""
+    # sample_repo 实测形态（31 点 + 行尾进度标记，含 \r）
+    line = "...............................                                          [100%]\r"
+    assert _parse_pytest_counts(line) == (31, 0)
+    # 混合失败（5 点 + F + 3 点 = 8 passed, 1 failed）
+    mixed = ".....F... [100%]"
+    assert _parse_pytest_counts(mixed) == (8, 1)
+    # 仅进度标记、无点（收集 0 用例）
+    assert _parse_pytest_counts(" [100%]") == (0, 0)
+
+
 def test_score_hidden_tests_runs_real_pytest() -> None:
     task = load_task("smoke", "T001")
     # 用临时 workspace：复制 sample_repo 后注入

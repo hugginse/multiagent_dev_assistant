@@ -153,26 +153,10 @@ def score_hidden_tests(
 
 
 def _parse_pytest_counts(output: str) -> tuple[int, int]:
-    """从 pytest 输出解析 passed/failed；-q 点号模式用点数兜底。"""
-    import re
+    """从 pytest 输出解析 passed/failed（委托共享实现，兼容 -qq 无汇总行）。"""
+    from app.harness.pytest_counts import parse_pytest_counts
 
-    passed = failed = 0
-    m = re.search(r"(\d+)\s+passed", output)
-    if m:
-        passed = int(m.group(1))
-    m = re.search(r"(\d+)\s+failed", output)
-    if m:
-        failed = int(m.group(1))
-    if passed == 0 and failed == 0:
-        # -q 纯点号：. = passed, F = failed
-        # 只统计进度行中的字符
-        for line in output.splitlines():
-            stripped = line.strip()
-            if stripped and set(stripped) <= set(".FEsx") and len(stripped) >= 1:
-                failed += stripped.count("F") + stripped.count("E")
-                passed += stripped.count(".")
-                break
-    return passed, failed
+    return parse_pytest_counts(output)
 
 
 def run_single_task(
@@ -198,7 +182,7 @@ def run_single_task(
     settings = load_settings()
     rid = run_id or new_run_id()
     prov = provider or settings.llm_provider
-    mdl = model or settings.resolve_llm_model()
+    mdl = model or settings.resolve_llm_model(prov)
 
     owned_session = session is None
     cm = None
@@ -370,14 +354,19 @@ def run_single_task(
         evs_so_far = load_events(session, rid)
         tool_calls = count_tool_calls_by_tier(evs_so_far)
 
+        # tokens：从 LLM 客户端生命周期累计读取（bridge 挂 .client；mock 无则 0）
+        llm_client = getattr(llm, "client", None)
+        tokens_in = int(getattr(llm_client, "usage_in", 0) or 0)
+        tokens_out = int(getattr(llm_client, "usage_out", 0) or 0)
+
         metrics = RunMetrics(
             resolve=resolve,
             test_pass_ratio=ratio,
             iterations=iteration,
             max_hit=max_hit,
             tool_calls=tool_calls,
-            tokens_in=0,
-            tokens_out=0,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
             wall_s=wall,
             status=status,
             error=final.get("error") or None,

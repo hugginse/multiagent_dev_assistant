@@ -176,7 +176,7 @@ def execute_eval(
         suite=suite,
         k=k,
         provider=prov,
-        model=settings.resolve_llm_model(),
+        model=settings.resolve_llm_model(prov),
         memory_on=memory_on,
         items=items,
         notes="tokens 本地模型可能为估算口径",

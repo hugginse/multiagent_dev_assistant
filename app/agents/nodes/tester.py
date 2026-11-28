@@ -25,7 +25,6 @@ def tester_node(
         record: TestRecord = on_test(state)
     else:
         # 无注入回调且无显式 workspace 时：不得在项目根跑 pytest（会递归拉起全量测试）
-        import re
         import sys
         from pathlib import Path
 
@@ -57,20 +56,9 @@ def tester_node(
                 timeout_s=min(task.timeout_s, 120.0),
             )
             out = (r.stdout + r.stderr).strip()
-            passed = failed = 0
-            m = re.search(r"(\d+)\s+passed", out)
-            if m:
-                passed = int(m.group(1))
-            m = re.search(r"(\d+)\s+failed", out)
-            if m:
-                failed = int(m.group(1))
-            if passed == 0 and failed == 0 and r.returncode == 0:
-                for line in out.splitlines():
-                    s = line.strip()
-                    if s and set(s) <= set(".FEsx"):
-                        failed += s.count("F") + s.count("E")
-                        passed += s.count(".")
-                        break
+            from app.harness.pytest_counts import parse_pytest_counts
+
+            passed, failed = parse_pytest_counts(out)
             record = TestRecord(
                 iteration=it,
                 passed=passed,
