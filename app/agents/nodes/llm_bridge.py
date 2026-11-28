@@ -84,9 +84,11 @@ def node_system_prompt(node: str, task: TaskDefinition) -> str:
     if node == "coder":
         return (
             common
-            + "职责：按计划与探索结果实际修改代码（调用 write_file/edit_file 落盘），"
+            + "职责：按计划与探索结果实际修改代码。\n"
+            "**你必须调用 write_file 或 edit_file 把修改写入磁盘**——"
+            "仅在文本里描述修改不算完成，不会有任何效果。\n"
             "保持公共 API 兼容，遵守仓库约定。\n"
-            "修改完成后以纯文本输出：\nSCRATCH\n你做了哪些修改、为什么\n"
+            "写入完成后以纯文本输出：\nSCRATCH\n你做了哪些修改、为什么\n"
             f"任务背景：{task.title}"
         )
     if node == "reviewer":

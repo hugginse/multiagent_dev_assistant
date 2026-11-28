@@ -118,3 +118,30 @@ def test_client_accumulates_usage() -> None:
         c._note_usage(LLMUsage(tokens_in=10, tokens_out=5))
         c._note_usage(LLMUsage(tokens_in=3, tokens_out=2))
         assert (c.usage_in, c.usage_out) == (13, 7)
+
+
+def test_ollama_tool_args_string_to_object() -> None:
+    """Ollama payload：tool_calls.arguments 字符串 → 对象（400 根因）。"""
+    from app.llm.client import _ollama_tool_args
+
+    msgs = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "list_dir", "arguments": '{"path": "orderlib"}'},
+                }
+            ],
+        },
+        {"role": "user", "content": "plain"},
+    ]
+    out = _ollama_tool_args(msgs)
+    assert out[0]["tool_calls"][0]["function"]["arguments"] == {"path": "orderlib"}
+    # 非 tool_calls 消息原样通过
+    assert out[1] == msgs[1]
+    # 对象形式不重复处理
+    already = [{"role": "assistant", "tool_calls": [{"function": {"arguments": {"a": 1}}}]}]
+    assert _ollama_tool_args(already)[0]["tool_calls"][0]["function"]["arguments"] == {"a": 1}

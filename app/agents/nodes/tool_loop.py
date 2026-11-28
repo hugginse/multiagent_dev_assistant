@@ -63,13 +63,25 @@ def run_tool_loop(
     for round_i in range(1, max_rounds + 1):
         out.rounds = round_i
         result: LLMResult | None = None
-        for item in client.stream_with_result(
-            messages, tools=schemas or None, temperature=temperature, max_tokens=max_tokens
-        ):
-            if isinstance(item, LLMResult):
-                result = item
-            elif events is not None:
-                events.emit(EventType.LLM_DELTA, {"node": node, "text": item})
+        try:
+            for item in client.stream_with_result(
+                messages, tools=schemas or None, temperature=temperature, max_tokens=max_tokens
+            ):
+                if isinstance(item, LLMResult):
+                    result = item
+                elif events is not None:
+                    events.emit(EventType.LLM_DELTA, {"node": node, "text": item})
+        except Exception as e:  # noqa: BLE001 — LLM/协议错误回灌：终止本轮，不炸图
+            # 已落盘的工具改动保留；run 继续走 tester/评分（失败也是数据）
+            if events is not None:
+                events.emit(
+                    EventType.ERROR,
+                    {"message": f"tool_loop {node} LLM 错误: {e}", "phase": "tool_loop"},
+                )
+            out.tool_results.append(
+                {"name": "__llm_error__", "args": {}, "ok": False, "summary": str(e)[:300]}
+            )
+            break
         if result is None:
             break
         out.usage_in += result.usage.tokens_in
@@ -79,10 +91,27 @@ def run_tool_loop(
         if not result.tool_calls:
             break
 
-        messages.append(
-            Message(role="assistant", content=result.content, tool_calls=result.tool_calls)
-        )
+        # 过滤畸形 tool_calls（缺 name 等）：回灌空 name 会被 OpenAI 兼容网关
+        # 以 400 "missing a function name" 拒绝整批消息
+        valid_tcs = [tc for tc in result.tool_calls if tc.name]
         for tc in result.tool_calls:
+            if not tc.name:
+                out.tool_results.append(
+                    {
+                        "name": "",
+                        "args": tc.arguments,
+                        "ok": False,
+                        "summary": "malformed tool_call: missing function name",
+                    }
+                )
+        if not valid_tcs:
+            # 全部畸形：终止循环，避免模型反复输出坏调用
+            break
+
+        messages.append(
+            Message(role="assistant", content=result.content, tool_calls=valid_tcs)
+        )
+        for tc in valid_tcs:
             ok, feed = dispatch_with_feed(
                 tools, events, node=node, name=tc.name, args=tc.arguments
             )

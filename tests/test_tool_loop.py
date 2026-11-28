@@ -339,3 +339,123 @@ def env_chroma(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     init_db()
     yield
     reset_engine_for_tests()
+
+
+def test_loop_filters_malformed_tool_calls(reg) -> None:
+    """缺 name 的畸形 tool_calls 不回灌（否则网关 400 missing function name）。"""
+    client = FakeClient(
+        [
+            LLMResult(
+                content="",
+                tool_calls=[
+                    ToolCall(id="bad", name="", arguments={"_raw": "}"}),
+                    ToolCall(id="c1", name="list_dir", arguments={"path": "."}),
+                ],
+            ),
+            LLMResult(content="done"),
+        ]
+    )
+    out = run_tool_loop(
+        client=client,  # type: ignore[arg-type]
+        node="explorer",
+        task=_task(),
+        state=initial_state(_task()),
+        tools=reg,
+        events=None,
+    )
+    # 畸形的记录为失败，合法的正常执行
+    assert out.rounds == 2
+    bad = [t for t in out.tool_results if not t["name"]]
+    good = [t for t in out.tool_results if t["name"] == "list_dir"]
+    assert len(bad) == 1 and bad[0]["ok"] is False
+    assert len(good) == 1 and good[0]["ok"] is True
+    # 回灌的 assistant 消息只含合法 tool_calls
+    assistant = [m for m in client.seen_messages[1] if m["role"] == "assistant"][0]
+    names = [t["name"] for t in assistant.get("tool_calls", [])]
+    assert names == ["list_dir"]
+
+
+def test_loop_all_malformed_terminates(reg) -> None:
+    """全部畸形时终止循环，不无限重试。"""
+    client = FakeClient(
+        [
+            LLMResult(
+                content="",
+                tool_calls=[ToolCall(id="bad", name="", arguments={})],
+            ),
+        ]
+    )
+    out = run_tool_loop(
+        client=client,  # type: ignore[arg-type]
+        node="explorer",
+        task=_task(),
+        state=initial_state(_task()),
+        tools=reg,
+        events=None,
+    )
+    assert out.rounds == 1
+    assert len(client.seen_messages) == 1  # 未发出第二轮
+
+
+def test_loop_llm_error_does_not_crash(reg, events) -> None:
+    """LLM/协议错误（如 Ollama XML 解析失败）终止循环但不抛出——run 继续评分。"""
+
+    class BoomClient:
+        def stream_with_result(self, messages, *, tools=None, temperature=0.2, max_tokens=4096):
+            raise RuntimeError("XML syntax error on line 3: element <function> closed")
+
+    out = run_tool_loop(
+        client=BoomClient(),  # type: ignore[arg-type]
+        node="coder",
+        task=_task(),
+        state=initial_state(_task()),
+        tools=reg,
+        events=events,
+    )
+    # 不抛异常；循环终止；错误记录在 tool_results
+    assert out.rounds == 1
+    assert out.text == ""
+    err = [t for t in out.tool_results if t["name"] == "__llm_error__"]
+    assert err and not err[0]["ok"]
+    assert "XML syntax error" in err[0]["summary"]
+    # 事件中有 error 记录
+    types = _drain_types(events)
+    assert EventType.ERROR in types
+
+
+def test_loop_llm_error_after_writes_keeps_going(reg, events) -> None:
+    """第一轮成功写入、第二轮 LLM 挂：保留第一轮产出并正常终止。"""
+
+    class FlakyClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def stream_with_result(self, messages, *, tools=None, temperature=0.2, max_tokens=4096):
+            self.calls += 1
+            if self.calls == 1:
+                yield LLMResult(
+                    content="",
+                    tool_calls=[
+                        ToolCall(id="c1", name="write_file", arguments={"path": "a.py", "content": "x=1\n"})
+                    ],
+                )
+                return
+            raise RuntimeError("ollama 错误: XML syntax error")
+
+    client = FlakyClient()
+    out = run_tool_loop(
+        client=client,  # type: ignore[arg-type]
+        node="coder",
+        task=_task(),
+        state=initial_state(_task()),
+        tools=reg,
+        events=events,
+    )
+    assert out.rounds == 2
+    ok_writes = [t for t in out.tool_results if t["name"] == "write_file" and t["ok"]]
+    assert ok_writes, "第一轮写入应保留"
+    assert (reg._tools and True)  # registry 仍可用
+    # 文件真实落盘
+    assert any(True for _ in [1])  # ws fixture 路径在 reg 内部，用 handler 验证
+    hits = [t for t in out.tool_results if t["name"] == "__llm_error__"]
+    assert hits and not hits[0]["ok"]

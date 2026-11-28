@@ -108,6 +108,37 @@ def _parse_openai_tool_calls(raw: Any) -> list[ToolCall]:
     return calls
 
 
+def _ollama_tool_args(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ollama 要求 tool_calls.arguments 为 JSON 对象；OpenAI 统一消息里是字符串。
+
+    仅 Ollama payload 调用前做一次还原（不改动共享的 _to_dict 输出）。
+    """
+    import json
+
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        tcs = m.get("tool_calls")
+        if not tcs:
+            out.append(m)
+            continue
+        m2 = dict(m)
+        fixed: list[dict[str, Any]] = []
+        for tc in tcs:
+            tc2 = dict(tc)
+            fn = dict(tc2.get("function") or {})
+            args = fn.get("arguments")
+            if isinstance(args, str):
+                try:
+                    fn["arguments"] = json.loads(args) if args else {}
+                except json.JSONDecodeError:
+                    fn["arguments"] = {"_raw": args}
+            tc2["function"] = fn
+            fixed.append(tc2)
+        m2["tool_calls"] = fixed
+        out.append(m2)
+    return out
+
+
 class LLMClient:
     """按 ``Settings.llm_provider`` 选择通道的统一客户端。"""
 
@@ -248,7 +279,7 @@ class LLMClient:
         opts["num_predict"] = max_tokens
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": _ollama_tool_args(messages),
             "stream": stream,
             # qwen3.5 思维链会吃满 num_predict 导致 content 为空；默认关闭 thinking
             "think": False,
@@ -397,7 +428,9 @@ class LLMClient:
             resp = self._client.post(
                 f"{self._base_url}/chat/completions", json=payload, headers=self._headers
             )
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                body = resp.text[:500]
+                raise LLMError(f"openai HTTP {resp.status_code}: {body}")
         except httpx.HTTPError as e:
             raise LLMError(f"openai 请求失败: {e}") from e
         data = resp.json()
@@ -440,7 +473,11 @@ class LLMClient:
                 json=payload,
                 headers=self._headers,
             ) as resp:
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    body = resp.read().decode("utf-8", errors="replace")[:500]
+                    raise LLMError(
+                        f"openai 流式 HTTP {resp.status_code}: {body}"
+                    )
                 for line in resp.iter_lines():
                     if not line or not line.startswith("data:"):
                         continue
