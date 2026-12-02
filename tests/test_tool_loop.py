@@ -459,3 +459,90 @@ def test_loop_llm_error_after_writes_keeps_going(reg, events) -> None:
     assert any(True for _ in [1])  # ws fixture 路径在 reg 内部，用 handler 验证
     hits = [t for t in out.tool_results if t["name"] == "__llm_error__"]
     assert hits and not hits[0]["ok"]
+
+
+def test_coder_write_nudge_after_rounds(reg, events) -> None:
+    """coder 到第 3 轮仍零写入 → 注入强制提醒（防 API 只读不写）。"""
+
+    class ReadOnlyClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages = []
+
+        def stream_with_result(self, messages, *, tools=None, temperature=0.2, max_tokens=4096):
+            self.calls += 1
+            self.seen_messages.append(
+                [
+                    {"role": getattr(m, "role", ""), "content": str(getattr(m, "content", ""))}
+                    for m in messages
+                ]
+            )
+            yield LLMResult(
+                content=f"round{self.calls} exploring",
+                tool_calls=[
+                    ToolCall(id=f"c{self.calls}", name="list_dir", arguments={"path": "."})
+                ],
+            )
+
+    client = ReadOnlyClient()
+    out = run_tool_loop(
+        client=client,  # type: ignore[arg-type]
+        node="coder",
+        task=_task(),
+        state=initial_state(_task()),
+        tools=reg,
+        events=events,
+        max_rounds=5,
+    )
+    assert out.rounds == 5
+    # 第 4 轮起 messages 应含写督促（第 3 轮结束后注入）
+    nudge_rounds = [
+        i
+        for i, msgs in enumerate(client.seen_messages, start=1)
+        if any(
+            m["role"] == "user" and "必须执行" in m["content"]
+            for m in msgs
+        )
+    ]
+    assert nudge_rounds, "第 3 轮后应注入写督促消息"
+    assert min(nudge_rounds) >= 4, f"督促最早应出现在第 4 轮，实际 {min(nudge_rounds)}"
+    # 督促只注入一次：第 4 轮出现后，第 5 轮的 messages 里仍有一条（累积），但不是两条新注入
+    # ——通过 user 消息中"必须执行"出现次数恒为 1 来验证（messages 列表里只有一条）
+    last = client.seen_messages[-1]
+    nudge_count = sum(
+        1 for m in last if m["role"] == "user" and "必须执行" in m["content"]
+    )
+    assert nudge_count == 1
+
+
+def test_explorer_no_nudge(reg) -> None:
+    """无 W 权限的节点（explorer）不注入写督促。"""
+
+    class ReadOnlyClient:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.seen_messages = []
+
+        def stream_with_result(self, messages, *, tools=None, temperature=0.2, max_tokens=4096):
+            self.calls += 1
+            self.seen_messages.append([dict(m) if isinstance(m, dict) else {"role": getattr(m, "role", ""), "content": str(getattr(m, "content", ""))} for m in messages])
+            yield LLMResult(
+                content="",
+                tool_calls=[ToolCall(id=f"c{self.calls}", name="list_dir", arguments={"path": "."})],
+            )
+
+    client = ReadOnlyClient()
+    out = run_tool_loop(
+        client=client,  # type: ignore[arg-type]
+        node="explorer",
+        task=_task(),
+        state=initial_state(_task()),
+        tools=reg,
+        events=None,
+        max_rounds=5,
+    )
+    assert out.rounds == 5
+    for msgs in client.seen_messages:
+        for m in msgs:
+            if m.get("role") == "user":
+                assert "必须执行" not in str(m.get("content", "")), "explorer 不应收到写督促"

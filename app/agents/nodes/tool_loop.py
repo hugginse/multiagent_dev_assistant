@@ -19,6 +19,10 @@ from app.tools.registry import NODE_TIERS, AuthorizationError, ToolError, ToolRe
 MAX_TOOL_ROUNDS = 8
 # 回灌给 LLM 的单条工具结果上限（事件摘要仍截 300）
 _FEED_LIMIT = 8000
+# 写督促：到该轮仍零写入则注入强制提醒（防 API 通道"只读不写"）
+_WRITE_NUDGE_ROUND = 3
+_NODES_WITH_W = frozenset({"coder"})
+_WRITE_TOOLS = frozenset({"write_file", "edit_file"})
 
 
 @dataclass(slots=True)
@@ -59,6 +63,7 @@ def run_tool_loop(
     )
     out = ToolLoopResult()
     final_text = ""
+    _nudged = False
 
     for round_i in range(1, max_rounds + 1):
         out.rounds = round_i
@@ -124,6 +129,27 @@ def run_tool_loop(
                     content=feed,
                     tool_call_id=tc.id or f"call_{len(out.tool_results)}",
                     name=tc.name,
+                )
+            )
+
+        # 写督促：有 W 权限的节点（coder）到 NUDGE_ROUND 仍零写入 →
+        # 注入强制提醒，防"只读不写"的探索循环（API 通道 120 run 零写入教训）
+        if (
+            node in _NODES_WITH_W
+            and round_i >= _WRITE_NUDGE_ROUND
+            and not _nudged
+            and not any(t["name"] in _WRITE_TOOLS for t in out.tool_results)
+        ):
+            _nudged = True
+            messages.append(
+                Message(
+                    role="user",
+                    content=(
+                        "【必须执行】你已进行多轮探索但尚未调用任何写工具。"
+                        "仅在文本中描述修改不会产生任何效果——"
+                        "请立即调用 write_file 或 edit_file 将修改写入磁盘；"
+                        "若确认本任务无需修改，输出 NO_CHANGES 并说明理由。"
+                    ),
                 )
             )
 

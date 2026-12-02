@@ -3,8 +3,12 @@ title: 按状态过滤订单列表
 repo: sample_repo
 difficulty: easy
 prompt: |
-  OrderService.list_orders 目前忽略状态过滤或实现不完整。
-  请实现：list_orders(status=None) 返回全部订单；status 为 OrderStatus 时只返回该状态订单。
+  OrderService.list_orders 需要支持状态过滤与倒序：
+  - list_orders(status=None) 返回全部订单
+  - status 为 OrderStatus 时只返回该状态订单
+  - 新增 reverse 参数：list_orders(status=None, *, reverse=False)，
+    reverse=True 时按创建顺序的逆序返回（最近创建在前）
+
   保证 `python -m pytest -q` 全绿。
 hidden_tests:
   - test_list_orders_filter_hidden.py

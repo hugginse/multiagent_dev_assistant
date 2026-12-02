@@ -4,8 +4,11 @@ repo: sample_repo
 difficulty: easy
 prompt: |
   下单时会 reserve 库存；取消订单（PENDING 或 PAID）必须 release 全部预扣量，
-  否则库存泄漏。请检查 cancel 实现，确保取消后库存恢复到下单前，
-  且 SHIPPED/CANCELLED 仍抛 InvalidOrderStateError。
+  SHIPPED/CANCELLED 仍抛 InvalidOrderStateError。
+  新增：cancel(order_id, *, reason="") 支持记录取消原因——
+  Order 增加 cancelled_reason 字段（str，默认 ""），取消时写入传入的 reason。
+
+  保证 `python -m pytest -q` 全绿。
 hidden_tests:
   - test_cancel_release_hidden.py
 max_iterations: 6

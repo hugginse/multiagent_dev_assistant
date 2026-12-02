@@ -1,4 +1,4 @@
-"""T105 隐藏：list_orders 状态过滤。"""
+"""T105 隐藏：list_orders 状态过滤与 reverse。"""
 from __future__ import annotations
 
 from orderlib.inventory import Inventory
@@ -35,3 +35,14 @@ def test_filter_by_status() -> None:
 def test_filter_empty() -> None:
     svc = _svc()
     assert svc.list_orders(status=OrderStatus.SHIPPED) == []
+
+
+def test_reverse_order() -> None:
+    """新增需求：reverse=True 倒序（基线无该参数 → TypeError）。"""
+    svc = _svc()
+    a = svc.create_order([_item()])
+    b = svc.create_order([_item()])
+    assert [o.id for o in svc.list_orders(reverse=True)] == [b.id, a.id]
+    # reverse 与 status 可组合
+    svc.pay(a.id)
+    assert [o.id for o in svc.list_orders(status=OrderStatus.PAID, reverse=True)] == [a.id]

@@ -36,6 +36,13 @@ def execute_eval(
 
     settings = load_settings()
     prov = provider or settings.llm_provider
+    # 连通性探针：失败立即退出（防整批 SSL/网络故障白跑）
+    from app.llm.preflight import preflight
+
+    perr = preflight(prov, settings)
+    if perr:
+        console.print(f"[red]连通性探针失败，中止评测:[/red] {perr}")
+        return 2, None
     try:
         if adapter == "local":
             tasks = load_tasks(suite)
