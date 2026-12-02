@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -461,7 +462,8 @@ class LLMClient:
     ) -> Iterator[LLMDelta | LLMResult]:
         payload = self._openai_payload(messages, tools, temperature, max_tokens, stream=True)
         parts: list[str] = []
-        tool_calls: list[ToolCall] = []
+        # 按 index 聚合流式 tool_calls 分片：首片带 id/name，后续片仅 index + arguments 字符串增量
+        tool_acc: dict[int, dict[str, Any]] = {}
         usage = LLMUsage()
         finish = "stop"
         import json
@@ -498,8 +500,9 @@ class LLMClient:
                     if text:
                         parts.append(text)
                         yield text
-                    for tc in _parse_openai_tool_calls(delta.get("tool_calls")):
-                        _merge_tool_call(tool_calls, tc)
+                    for frag in delta.get("tool_calls") or []:
+                        if isinstance(frag, dict):
+                            _absorb_tool_frag(tool_acc, frag)
                     if choice.get("finish_reason"):
                         finish = choice["finish_reason"]
                     usage_raw = data.get("usage")
@@ -512,6 +515,7 @@ class LLMClient:
             raise LLMError(f"openai 流式请求失败: {e}") from e
 
         content = "".join(parts)
+        tool_calls = _finalize_tool_acc(tool_acc)
         self._note_usage(usage)
         yield LLMResult(
             content=content,
@@ -776,7 +780,7 @@ class LLMClient:
 
 
 def _merge_tool_call(existing: list[ToolCall], incoming: ToolCall) -> None:
-    """按 id 合并分片 tool_call（ollama/openai 流式）。"""
+    """按 id 合并分片 tool_call（ollama 流式）。"""
     for tc in existing:
         if tc.id == incoming.id or (not incoming.id and tc.name == incoming.name):
             if incoming.name:
@@ -786,6 +790,49 @@ def _merge_tool_call(existing: list[ToolCall], incoming: ToolCall) -> None:
                 tc.arguments = {**tc.arguments, **incoming.arguments}
             return
     existing.append(incoming)
+
+
+def _absorb_tool_frag(acc: dict[int, dict[str, Any]], frag: dict[str, Any]) -> None:
+    """吸收一个 OpenAI 流式 tool_calls 分片（按 index 聚合）。
+
+    协议：首片带 id/name + 空 arguments；后续片仅 index + arguments **字符串增量**
+    （如 ``{"path"`` → ``: "x"}``）。必须字符串拼接，逐片 json.loads 必失败。
+    """
+    idx = int(frag.get("index") or 0)
+    entry = acc.setdefault(idx, {"id": "", "name": "", "args": ""})
+    if frag.get("id"):
+        entry["id"] = str(frag["id"])
+    fn = frag.get("function") or {}
+    if fn.get("name"):
+        entry["name"] = str(fn["name"])
+    a = fn.get("arguments")
+    if isinstance(a, str):
+        entry["args"] += a
+    elif isinstance(a, dict):
+        # 个别网关直接给完整 dict：序列化后并入
+        entry["args"] += json.dumps(a, ensure_ascii=False)
+
+
+def _finalize_tool_acc(acc: dict[int, dict[str, Any]]) -> list[ToolCall]:
+    """流结束后把聚合的分片解析为最终 ToolCall 列表。"""
+    calls: list[ToolCall] = []
+    for idx in sorted(acc):
+        e = acc[idx]
+        raw = e["args"]
+        try:
+            args = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            args = {"_raw": raw}
+        if not isinstance(args, dict):
+            args = {"value": args}
+        calls.append(
+            ToolCall(
+                id=e["id"] or f"call_{idx}",
+                name=e["name"],
+                arguments=args,
+            )
+        )
+    return calls
 
 
 def _to_dict(m: Message | dict[str, Any]) -> dict[str, Any]:

@@ -145,3 +145,65 @@ def test_ollama_tool_args_string_to_object() -> None:
     # 对象形式不重复处理
     already = [{"role": "assistant", "tool_calls": [{"function": {"arguments": {"a": 1}}}]}]
     assert _ollama_tool_args(already)[0]["tool_calls"][0]["function"]["arguments"] == {"a": 1}
+
+
+def test_absorb_tool_frag_string_increment() -> None:
+    """OpenAI 流式分片：首片带 id/name，后续片仅 index + 字符串增量。"""
+    from app.llm.client import _absorb_tool_frag, _finalize_tool_acc
+
+    acc: dict = {}
+    # 首片：id + name + 空 arguments
+    _absorb_tool_frag(acc, {
+        "index": 0,
+        "id": "call_abc",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": ""},
+    })
+    # 后续片：无 id/name，arguments 字符串增量
+    _absorb_tool_frag(acc, {"index": 0, "function": {"arguments": '{"path"'}})
+    _absorb_tool_frag(acc, {"index": 0, "function": {"arguments": ': "orderlib/'}})
+    _absorb_tool_frag(acc, {"index": 0, "function": {"arguments": 'pricing.py"}'}})
+
+    calls = _finalize_tool_acc(acc)
+    assert len(calls) == 1
+    assert calls[0].id == "call_abc"
+    assert calls[0].name == "read_file"
+    assert calls[0].arguments == {"path": "orderlib/pricing.py"}
+
+
+def test_absorb_tool_frag_parallel_calls() -> None:
+    """两个并行 tool_call 按 index 各自聚合。"""
+    from app.llm.client import _absorb_tool_frag, _finalize_tool_acc
+
+    acc: dict = {}
+    _absorb_tool_frag(acc, {"index": 0, "id": "c0", "function": {"name": "read_file", "arguments": ""}})
+    _absorb_tool_frag(acc, {"index": 1, "id": "c1", "function": {"name": "list_dir", "arguments": ""}})
+    _absorb_tool_frag(acc, {"index": 0, "function": {"arguments": '{"path": "a.py"}'}})
+    _absorb_tool_frag(acc, {"index": 1, "function": {"arguments": '{"path": "."}'}})
+
+    calls = _finalize_tool_acc(acc)
+    assert len(calls) == 2
+    by_name = {c.name: c for c in calls}
+    assert by_name["read_file"].arguments == {"path": "a.py"}
+    assert by_name["list_dir"].arguments == {"path": "."}
+    assert by_name["read_file"].id == "c0"
+    assert by_name["list_dir"].id == "c1"
+
+
+def test_finalize_tool_acc_bad_json() -> None:
+    """arguments 拼接后仍非法 → _raw 兜底，不抛异常。"""
+    from app.llm.client import _finalize_tool_acc
+
+    acc = {0: {"id": "x", "name": "f", "args": '{"broken'}}
+    calls = _finalize_tool_acc(acc)
+    assert calls[0].arguments == {"_raw": '{"broken'}
+
+
+def test_absorb_tool_frag_dict_arguments() -> None:
+    """个别网关直接给 dict arguments：序列化后并入。"""
+    from app.llm.client import _absorb_tool_frag, _finalize_tool_acc
+
+    acc: dict = {}
+    _absorb_tool_frag(acc, {"index": 0, "id": "c", "function": {"name": "w", "arguments": {"path": "x"}}})
+    calls = _finalize_tool_acc(acc)
+    assert calls[0].arguments == {"path": "x"}
